@@ -58,6 +58,7 @@ export async function POST(req: Request) {
       automatic_payment_methods: { enabled: true },
       metadata: {
         item_count: String(lines.length),
+        amount_pence: String(total_pence),
       },
     });
 

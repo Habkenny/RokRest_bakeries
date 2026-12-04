@@ -29,7 +29,7 @@ export const useCartStore = create<CartState>()(
       isOpen: false,
       setOpen: (open) => set({ isOpen: open }),
       addItem: (line) => {
-        const qty = line.quantity ?? 1;
+        const qty = Math.min(99, Math.max(1, Math.trunc(line.quantity ?? 1)));
         set((s) => {
           const existing = s.items.find((i) => i.productId === line.productId);
           if (existing) {
@@ -60,13 +60,14 @@ export const useCartStore = create<CartState>()(
           items: s.items.filter((i) => i.productId !== productId),
         })),
       setQuantity: (productId, quantity) => {
-        if (quantity < 1) {
+        if (!Number.isFinite(quantity) || quantity < 1) {
           get().removeItem(productId);
           return;
         }
+        const safeQuantity = Math.min(99, Math.trunc(quantity));
         set((s) => ({
           items: s.items.map((i) =>
-            i.productId === productId ? { ...i, quantity } : i
+            i.productId === productId ? { ...i, quantity: safeQuantity } : i
           ),
         }));
       },

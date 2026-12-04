@@ -79,6 +79,9 @@ create table if not exists public.orders (
 
 create index if not exists orders_stripe_pi_idx
   on public.orders (stripe_payment_intent_id);
+create unique index if not exists orders_stripe_pi_unique_idx
+  on public.orders (stripe_payment_intent_id)
+  where stripe_payment_intent_id is not null;
 
 -- ─── Row Level Security (tighten for production) ─────────────────────────
 -- Demo: allow anonymous reads for catalogue content; block direct public writes.

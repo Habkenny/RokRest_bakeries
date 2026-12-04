@@ -9,8 +9,8 @@ import { isPostcodeAllowed } from "@/lib/postcode";
 
 const lineSchema = z.object({
   id: z.string(),
-  name: z.string(),
-  quantity: z.number().int().min(1),
+  name: z.string().optional(),
+  quantity: z.number().int().min(1).max(99),
   price_each: z.number(),
 });
 
@@ -67,12 +67,19 @@ export async function POST(req: Request) {
     );
   }
 
+  let intent: import("stripe").Stripe.PaymentIntent;
   try {
     const stripe = getStripe();
-    const intent = await stripe.paymentIntents.retrieve(paymentIntentId);
+    intent = await stripe.paymentIntents.retrieve(paymentIntentId);
     if (intent.status !== "succeeded") {
       return NextResponse.json(
         { error: "Payment has not completed yet." },
+        { status: 400 }
+      );
+    }
+    if (intent.currency !== "gbp") {
+      return NextResponse.json(
+        { error: "Payment currency is invalid." },
         { status: 400 }
       );
     }
@@ -92,6 +99,12 @@ export async function POST(req: Request) {
     0
   );
   const serverTotal = quote.total_pence / 100;
+  if (intent.amount !== quote.total_pence) {
+    return NextResponse.json(
+      { error: "Payment amount mismatch — refresh and try again." },
+      { status: 400 }
+    );
+  }
   if (Math.abs(clientTotal - serverTotal) > 0.02) {
     return NextResponse.json(
       { error: "Amount mismatch — refresh and try again." },
@@ -107,35 +120,51 @@ export async function POST(req: Request) {
   let orderIdReturned: string = fallbackRef;
   const supabase = tryCreateServiceRoleClient();
   if (supabase) {
-    const { data, error } = await supabase
+    const { data: existing } = await supabase
       .from("orders")
-      .insert({
-        customer_email: customerEmail,
-        customer_name: customerName ?? null,
-        items: items.map((i) => ({
-          id: i.id,
-          name: i.name,
-          quantity: i.quantity,
-          price_each: i.price_each,
-        })),
-        total: serverTotal,
-        delivery_slot: deliverySlot,
-        pickup_method: pickupMethod,
-        postcode: postcode ?? null,
-        status: "paid",
-        stripe_payment_intent_id: paymentIntentId,
-      })
       .select("id")
-      .single();
-    if (error) {
-      console.error("[orders-insert]", error.message);
-      return NextResponse.json(
-        { error: "Order saved in Stripe but database write failed." },
-        { status: 500 }
-      );
-    }
-    if (data?.id) {
-      orderIdReturned = String(data.id);
+      .eq("stripe_payment_intent_id", paymentIntentId)
+      .maybeSingle();
+    if (existing?.id) {
+      orderIdReturned = String(existing.id);
+    } else {
+      const { data, error } = await supabase
+        .from("orders")
+        .insert({
+          customer_email: customerEmail,
+          customer_name: customerName ?? null,
+          items: quote.lines.map((line) => ({
+            id: line.id,
+            name: line.name,
+            quantity: line.quantity,
+            price_each: line.price_each,
+          })),
+          total: serverTotal,
+          delivery_slot: deliverySlot,
+          pickup_method: pickupMethod,
+          postcode: postcode ?? null,
+          status: "paid",
+          stripe_payment_intent_id: paymentIntentId,
+        })
+        .select("id")
+        .single();
+      if (error) {
+        if (error.code !== "23505") {
+          console.error("[orders-insert]", error.message);
+          return NextResponse.json(
+            { error: "Order saved in Stripe but database write failed." },
+            { status: 500 }
+          );
+        }
+        const { data: duplicate } = await supabase
+          .from("orders")
+          .select("id")
+          .eq("stripe_payment_intent_id", paymentIntentId)
+          .maybeSingle();
+        if (duplicate?.id) orderIdReturned = String(duplicate.id);
+      } else if (data?.id) {
+        orderIdReturned = String(data.id);
+      }
     }
   } else {
     console.info(
@@ -143,8 +172,9 @@ export async function POST(req: Request) {
     );
   }
 
-  const summaryLines = items.map(
-    (i) => `${i.quantity}× ${i.name} — £${(i.price_each * i.quantity).toFixed(2)}`
+  const summaryLines = quote.lines.map(
+    (line) =>
+      `${line.quantity}× ${line.name} — £${(line.price_each * line.quantity).toFixed(2)}`
   );
 
   const emailOrderLabel =
